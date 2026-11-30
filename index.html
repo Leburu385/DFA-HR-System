@@ -31,7 +31,7 @@ const T=(h,rows)=>`<div class="overflow-x-auto bg-white rounded shadow"><table c
 const days=(a,b)=>{const r=[];for(let d=new Date(a+'T00:00'),e=new Date(b+'T00:00');d<=e;d.setDate(d.getDate()+1))if(d.getDay()%6)r.push(d.toLocaleDateString('en-CA'));return r};
 
 // ---------- login and layout ----------
-const tabs={Employees:emp,Attendance:()=>att(),Leave:leave,Inventory:inv,Reports:()=>rep()};
+const tabs={Employees:emp,Attendance:()=>att(),Leave:leave,Inventory:inv,Merchandise:merch,Reports:()=>rep()};
 function login(){
  $('#app').innerHTML=`<form id="lf" class="max-w-sm mx-auto mt-20 bg-white p-6 rounded-xl shadow space-y-3"><h1 class="text-xl font-bold">HR System</h1><input id="em" type="email" required placeholder="Email" class="inp"><input id="pw" type="password" required placeholder="Password" class="inp"><button class="btn w-full">Sign in</button><p id="err" class="text-red-600 text-sm"></p></form>`;
  $('#lf').onsubmit=async e=>{e.preventDefault();const{error}=await db.auth.signInWithPassword({email:$('#em').value,password:$('#pw').value});error?$('#err').textContent=error.message:shell()};
@@ -106,12 +106,105 @@ async function checkIn(uid,id){
  ok(await db.from('inventory_usage').update({returned_on:today(),return_condition:c}).eq('id',uid));
  ok(await db.from('inventory').update({status:c=='Good'?'Available':'Needs Repair'}).eq('id',id));inv();
 }
+ 
+ // ---------- merchandise ----------
+let MI=[], MH=[];
+async function merch(){
+  [MI,MH]=await Promise.all([
+    db.from('merchandise_items').select('*').order('name'),
+    db.from('merchandise_issued_view').select('*').order('issued_on',{ascending:false}).limit(200)
+  ]).then(r=>r.map(ok));
+  const empMap=Object.fromEntries((await db.from('employees').select('id,full_name').eq('active',true).order('full_name').then(ok)).map(e=>[e.id,e.full_name]));
+  const activeItems=MI.filter(i=>i.active);
+
+  main(`
+    <h2 class="font-bold mb-2">Merchandise catalog</h2>
+    <form id="mif" class="bg-white p-3 rounded shadow grid sm:grid-cols-6 gap-2 mb-3">
+      <input name="sku" required placeholder="SKU" class="inp">
+      <input name="name" required placeholder="Item name" class="inp">
+      <input name="category" placeholder="Category" class="inp">
+      <input name="size" placeholder="Size" class="inp">
+      <input name="unit_cost" type="number" step="0.01" placeholder="Unit cost" class="inp">
+      <button class="btn">Add SKU</button>
+    </form>
+    ${T(['SKU','Item','Category','Size','Active',''],MI.map(i=>[
+      i.sku, i.name, i.category||'-', i.size||'-',
+      {h:`<input type="checkbox" ${i.active?'checked':''} onchange="toggleMI('${i.id}',this.checked)">`},
+      {h:`<button class="lnk" onclick="voidMISku('${i.id}')">Delete</button>`}
+    ]))}
+
+    <h2 class="font-bold mt-5 mb-2">Issue merchandise</h2>
+    <form id="isform" class="bg-white p-3 rounded shadow grid sm:grid-cols-5 gap-2 mb-3">
+      <select name="employee_id" required class="inp">
+        ${Object.entries(empMap).map(([id,n])=>`<option value="${id}">${esc(n)}</option>`).join('')}
+      </select>
+      <select name="item_id" required class="inp">
+        ${activeItems.map(i=>`<option value="${i.id}">${esc(i.sku)} — ${esc(i.name)}${i.size?' ('+esc(i.size)+')':''}</option>`).join('')}
+      </select>
+      <input name="quantity" type="number" min="1" value="1" required class="inp">
+      <input name="issued_on" type="date" value="${today()}" required class="inp">
+      <button class="btn">Log issue</button>
+      <input name="notes" placeholder="Notes (optional)" class="inp sm:col-span-5">
+    </form>
+
+    <h3 class="font-semibold mt-4 mb-2">Issued log</h3>
+    ${T(['Date','Employee','Item','Qty','Notes',''],MH.map(h=>[
+      h.issued_on, h.full_name, `${esc(h.sku)} — ${esc(h.item_name)}${h.size?' ('+esc(h.size)+')':''}`,
+      h.quantity, h.notes||'-',
+      {h:`<button class="lnk" onclick="voidIssue('${h.id}')">Void</button>`}
+    ]))}
+  `);
+
+  $('#mif').onsubmit=async e=>{
+    e.preventDefault();
+    const d=Object.fromEntries(new FormData(e.target));
+    if(d.unit_cost==='')delete d.unit_cost; else d.unit_cost=Number(d.unit_cost);
+    ok(await db.from('merchandise_items').insert(d));
+    merch();
+  };
+
+  $('#isform').onsubmit=async e=>{
+    e.preventDefault();
+    const d=Object.fromEntries(new FormData(e.target));
+    d.quantity=Number(d.quantity);
+    if(!d.notes)d.notes=null;
+    ok(await db.from('merchandise_issued').insert(d));
+    merch();
+  };
+}
+
+async function toggleMI(id,active){
+  ok(await db.from('merchandise_items').update({active}).eq('id',id));
+}
+async function voidMISku(id){
+  if(!confirm('Delete this SKU? This will fail if it has issue history — deactivate it instead.'))return;
+  const r=await db.from('merchandise_items').delete().eq('id',id);
+  if(r.error)return alert(r.error.message);
+  merch();
+}
+async function voidIssue(id){
+  if(!confirm('Void this issue record? (History is kept, but it will be hidden from reports.)'))return;
+  ok(await db.from('merchandise_issued').update({voided:true}).eq('id',id));
+  merch();
+}
 
 // ---------- monthly attendance report ----------
 async function rep(m=today().slice(0,7)){
  const rows=ok(await db.from('attendance_summary').select('*').eq('month',m+'-01').order('full_name'));
  main(`<div class="flex flex-wrap gap-2 items-center mb-2 print:hidden"><h2 class="font-bold">Monthly attendance report</h2><input type="month" value="${m}" class="inp w-auto" onchange="rep(this.value)"><button class="btn" onclick="print()">Print or save as PDF</button></div><h2 class="hidden print:block font-bold mb-2">Attendance report for ${m}</h2>${T(['Employee','Days present','Days absent','Days on leave'],rows.map(r=>[r.full_name,r.present_days,r.absent_days,r.leave_days]))}<p class="text-xs mt-2">Employees with no attendance recorded this month are not listed.</p>`);
 }
+
+ // Per-employee merchandise report
+async function merchReport(){
+  const rows=ok(await db.from('merchandise_issued_view').select('*').order('full_name').order('issued_on'));
+  const byEmp={};
+  rows.forEach(r=>{
+    (byEmp[r.full_name]??=[]).push(`${r.issued_on}: ${r.sku} — ${r.item_name}${r.size?' ('+r.size+')':''} ×${r.quantity}`);
+  });
+  main(`<div class="flex gap-2 items-center mb-2 print:hidden"><h2 class="font-bold">Merchandise by employee</h2><button class="btn" onclick="print()">Print / PDF</button></div>
+    ${Object.entries(byEmp).map(([n,list])=>`<div class="bg-white rounded shadow p-3 mb-2"><b>${esc(n)}</b><ul class="list-disc ml-5 text-sm">${list.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')||'<p>No merchandise issued yet.</p>'}`);
+}
+ 
 </script>
 </body>
 </html>
