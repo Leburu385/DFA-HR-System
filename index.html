@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HR System</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.79.0/dist/umd/supabase.js"></script>
+<style type="text/tailwindcss">
+@layer components{
+ .inp{@apply border border-slate-300 rounded p-2 w-full bg-white}
+ .btn{@apply bg-teal-700 text-white rounded px-3 py-2 text-sm hover:bg-teal-800}
+ .lnk{@apply text-teal-700 underline}
+}
+</style>
+</head>
+<body class="bg-stone-100 text-slate-800">
+<div id="app"></div>
+<script>
+const SUPABASE_URL='https://supabase.com/dashboard/project/sqcyxyznpleowuivgyjh', SUPABASE_KEY='sb_publishable_ahzv14J-N-rdTdjLgVksLg_euOZgAnX';
+const db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+
+// ---------- helpers ----------
+const $=s=>document.querySelector(s), today=()=>new Date().toLocaleDateString('en-CA');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const ok=r=>{if(r.error){alert(r.error.message);throw r.error}return r.data};
+const main=h=>$('#main').innerHTML=h;
+const cell=x=>x&&x.h!==undefined?x.h:esc(x);
+const T=(h,rows)=>`<div class="overflow-x-auto bg-white rounded shadow"><table class="w-full text-sm text-left"><thead class="bg-stone-200"><tr>${h.map(x=>`<th class="p-2 font-semibold">${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr class="border-t">${r.map(c=>`<td class="p-2">${cell(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+// working days (Mon-Fri) between two dates, inclusive
+const days=(a,b)=>{const r=[];for(let d=new Date(a+'T00:00'),e=new Date(b+'T00:00');d<=e;d.setDate(d.getDate()+1))if(d.getDay()%6)r.push(d.toLocaleDateString('en-CA'));return r};
+
+// ---------- login and layout ----------
+const tabs={Employees:emp,Attendance:()=>att(),Leave:leave,Inventory:inv,Reports:()=>rep()};
+function login(){
+ $('#app').innerHTML=`<form id="lf" class="max-w-sm mx-auto mt-20 bg-white p-6 rounded-xl shadow space-y-3"><h1 class="text-xl font-bold">HR System</h1><input id="em" type="email" required placeholder="Email" class="inp"><input id="pw" type="password" required placeholder="Password" class="inp"><button class="btn w-full">Sign in</button><p id="err" class="text-red-600 text-sm"></p></form>`;
+ $('#lf').onsubmit=async e=>{e.preventDefault();const{error}=await db.auth.signInWithPassword({email:$('#em').value,password:$('#pw').value});error?$('#err').textContent=error.message:shell()};
+}
+function go(t){document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('border-b-4',b.dataset.t==t));tabs[t]()}
+function shell(){
+ $('#app').innerHTML=`<header class="bg-slate-900 text-white p-3 flex justify-between print:hidden"><b>HR System</b><button id="signout" class="text-sm underline">Sign out</button></header><nav class="flex overflow-x-auto bg-white shadow text-sm print:hidden">${Object.keys(tabs).map(t=>`<button class="tab px-4 py-3 border-teal-700" data-t="${t}">${t}</button>`).join('')}</nav><main id="main" class="p-3 max-w-5xl mx-auto"></main>`;
+ $('#signout').onclick=async()=>{await db.auth.signOut();login()};
+ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>go(b.dataset.t));
+ go('Employees');
+}
+db.auth.getSession().then(({data})=>data.session?shell():login());
+
+// ---------- employees ----------
+let E=[];
+async function emp(){
+ E=ok(await db.from('employees').select('*').order('full_name'));
+ main(`<div class="flex justify-between mb-2"><h2 class="font-bold">Employees</h2><button class="btn" onclick="empForm()">Add employee</button></div><div id="ef"></div>${T(['ID no.','Name','Department','Title','Leave days/yr','Active',''],E.map(r=>[r.national_id,r.full_name,r.department,r.job_title,r.annual_leave_days,r.active?'Yes':'No',{h:`<button class="lnk" onclick="empForm('${r.id}')">Edit</button>`}]))}`);
+}
+function empForm(id){
+ const r=E.find(x=>x.id===id)||{}, f=[['national_id','ID number','text'],['full_name','Full name','text'],['email','Email','email'],['phone','Phone','text'],['department','Department','text'],['job_title','Job title','text'],['hire_date','Hire date','date'],['annual_leave_days','Annual leave days','number']];
+ const dflt={annual_leave_days:15,hire_date:today()};
+ $('#ef').innerHTML=`<form id="eform" class="bg-white p-3 rounded shadow grid sm:grid-cols-2 gap-2 mb-3">${f.map(([k,l,t])=>{const lock=k=='national_id'&&id;return`<label class="text-sm">${l}${lock?' (locked)':''}<input name="${k}" type="${t}" step="any" value="${esc(r[k]??dflt[k]??'')}" ${lock?'readonly':''} ${['national_id','full_name'].includes(k)?'required':''} class="inp ${lock?'bg-stone-100':''}"></label>`}).join('')}<label class="text-sm flex items-center gap-2"><input type="checkbox" name="active" ${r.active!==false?'checked':''}> Active employee</label><button class="btn">Save employee</button></form>`;
+ $('#eform').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.active=!!d.active;if(id)delete d.national_id;ok(await(id?db.from('employees').update(d).eq('id',id):db.from('employees').insert(d)));emp()};
+}
+
+// ---------- attendance ----------
+async function att(d=today()){
+ const [es,as]=await Promise.all([db.from('employees').select('id,full_name').eq('active',true).order('full_name'),db.from('attendance').select('*').eq('work_date',d)]).then(r=>r.map(ok));
+ const m=Object.fromEntries(as.map(a=>[a.employee_id,a.status]));
+ main(`<div class="flex gap-2 items-center mb-2"><h2 class="font-bold">Attendance</h2><input type="date" value="${d}" class="inp w-auto" onchange="att(this.value)"></div><div class="bg-white rounded shadow divide-y">${es.map(e=>`<div class="flex justify-between items-center p-2"><span>${esc(e.full_name)}</span><select data-e="${e.id}" class="inp w-auto">${['Present','Absent','On Leave'].map(s=>`<option ${m[e.id]==s?'selected':''}>${s}</option>`).join('')}</select></div>`).join('')||'<p class="p-3">Add employees first.</p>'}</div><button class="btn mt-2" onclick="saveAtt('${d}')">Save attendance</button>`);
+}
+async function saveAtt(d){
+ const rows=[...document.querySelectorAll('[data-e]')].map(s=>({employee_id:s.dataset.e,work_date:d,status:s.value}));
+ ok(await db.from('attendance').upsert(rows,{onConflict:'employee_id,work_date'}));alert('Attendance saved');
+}
+
+// ---------- leave ----------
+async function leave(){
+ const y=''+new Date().getFullYear();
+ const [es,ls]=await Promise.all([db.from('employees').select('id,full_name,annual_leave_days').eq('active',true).order('full_name'),db.from('leave_records').select('*,employees(full_name)').order('start_date',{ascending:false}).limit(200)]).then(r=>r.map(ok));
+ const used=id=>ls.filter(l=>l.employee_id==id&&l.leave_type=='Annual'&&l.start_date.startsWith(y)).reduce((s,l)=>s+Number(l.days),0);
+ main(`<h2 class="font-bold mb-2">Leave ${y}</h2><form id="lvf" class="bg-white p-3 rounded shadow grid sm:grid-cols-5 gap-2 mb-3"><select name="employee_id" class="inp">${es.map(e=>`<option value="${e.id}">${esc(e.full_name)}</option>`).join('')}</select><select name="leave_type" class="inp"><option>Annual</option><option>Sick</option><option>Unpaid</option><option>Other</option></select><input name="start_date" type="date" required class="inp"><input name="end_date" type="date" required class="inp"><button class="btn">Log leave</button></form>${T(['Employee','Entitled','Taken','Remaining'],es.map(e=>[e.full_name,e.annual_leave_days,used(e.id),e.annual_leave_days-used(e.id)]))}<h3 class="font-semibold mt-4 mb-2">Leave log</h3>${T(['Employee','Type','From','To','Working days'],ls.map(l=>[l.employees.full_name,l.leave_type,l.start_date,l.end_date,l.days]))}`);
+ $('#lvf').onsubmit=async e=>{
+  e.preventDefault();
+  const d=Object.fromEntries(new FormData(e.target)), w=days(d.start_date,d.end_date), p=es.find(x=>x.id==d.employee_id);
+  if(!w.length)return alert('No working days in that date range');
+  if(d.leave_type=='Annual'&&w.length>p.annual_leave_days-used(d.employee_id)&&!confirm('This is more than the remaining balance. Log it anyway?'))return;
+  ok(await db.from('leave_records').insert({...d,days:w.length}));
+  ok(await db.from('attendance').upsert(w.map(x=>({employee_id:d.employee_id,work_date:x,status:'On Leave'})),{onConflict:'employee_id,work_date'}));
+  leave();
+ };
+}
+
+// ---------- inventory ----------
+async function inv(){
+ const [it,us]=await Promise.all([db.from('inventory').select('*').order('name'),db.from('inventory_usage').select('*,inventory(name)').order('checked_out_on',{ascending:false}).limit(100)]).then(r=>r.map(ok));
+ const S=['Available','Needs Repair','Being Repaired','Not Available'];
+ main(`<h2 class="font-bold mb-2">Inventory</h2><form id="inf" class="bg-white p-3 rounded shadow grid sm:grid-cols-4 gap-2 mb-3"><input name="asset_tag" required placeholder="Asset tag" class="inp"><input name="name" required placeholder="Item name" class="inp"><input name="category" placeholder="Category" class="inp"><button class="btn">Add item</button></form>${T(['Tag','Item','Category','Status','Project use'],it.map(i=>{const o=us.find(u=>u.item_id==i.id&&!u.returned_on);return[i.asset_tag,i.name,i.category,{h:`<select class="inp" onchange="setStatus('${i.id}',this.value)">${S.map(s=>`<option ${s==i.status?'selected':''}>${s}</option>`).join('')}</select>`},{h:o?`${esc(o.project)} <button class="lnk ml-1" onclick="checkIn('${o.id}','${i.id}')">Return</button>`:`<button class="lnk" onclick="checkOut('${i.id}')">Check out</button>`}]}))}<h3 class="font-semibold mt-4 mb-2">Project usage log</h3>${T(['Item','Project','Out','Returned','Condition'],us.map(u=>[u.inventory.name,u.project,u.checked_out_on,u.returned_on||'-',u.return_condition||'-']))}`);
+ $('#inf').onsubmit=async e=>{e.preventDefault();ok(await db.from('inventory').insert(Object.fromEntries(new FormData(e.target))));inv()};
+}
+async function setStatus(id,s){ok(await db.from('inventory').update({status:s}).eq('id',id))}
+async function checkOut(id){
+ const p=prompt('Project name?');if(!p)return;
+ ok(await db.from('inventory_usage').insert({item_id:id,project:p}));
+ ok(await db.from('inventory').update({status:'Not Available'}).eq('id',id));inv();
+}
+async function checkIn(uid,id){
+ const o=['Good','Damaged','Needs Repair'],v=prompt('Condition returned: '+o.join(' / '));
+ const c=o.find(x=>x.toLowerCase()==(v||'').trim().toLowerCase());
+ if(!c)return alert('Enter one of: '+o.join(', '));
+ ok(await db.from('inventory_usage').update({returned_on:today(),return_condition:c}).eq('id',uid));
+ ok(await db.from('inventory').update({status:c=='Good'?'Available':'Needs Repair'}).eq('id',id));inv();
+}
+
+// ---------- monthly attendance report ----------
+async function rep(m=today().slice(0,7)){
+ const rows=ok(await db.from('attendance_summary').select('*').eq('month',m+'-01').order('full_name'));
+ main(`<div class="flex flex-wrap gap-2 items-center mb-2 print:hidden"><h2 class="font-bold">Monthly attendance report</h2><input type="month" value="${m}" class="inp w-auto" onchange="rep(this.value)"><button class="btn" onclick="print()">Print or save as PDF</button></div><h2 class="hidden print:block font-bold mb-2">Attendance report for ${m}</h2>${T(['Employee','Days present','Days absent','Days on leave'],rows.map(r=>[r.full_name,r.present_days,r.absent_days,r.leave_days]))}<p class="text-xs mt-2">Employees with no attendance recorded this month are not listed.</p>`);
+}
+</script>
+</body>
+</html>
